@@ -26,6 +26,19 @@ Runtime data (photos, uploads, status and command files) still lives under `/hom
 
 ---
 
+## 2026-11-29: one photo folder per flight, 12 min default flight time
+
+- **Flight name → photo folder.** The Fly card has a *Flight name* field. Photos of that flight are saved in
+  `/home/pi/photos/<name>/` (spaces and symbols become `_`; Greek letters are kept). Empty = `flight_YYYY-MM-DD_HHMM`
+  from the Pi clock (which can be wrong without internet, so naming the flight is better). The same name again adds
+  photos to that folder, e.g. after a battery swap. The folder is created before arming, and the portal shows
+  "Saving photos to: …". Photo file names are unchanged.
+- **Drone flight time defaults to 12 min** for the "% of flight time" bar. A saved value still overrides it; clearing
+  the field goes back to 12.
+- Nothing sent to the flight controller changed.
+
+---
+
 ## Approved mission change (2026-11-17): camera ON after SurveyEntry, with a photo at the line start
 
 Approved by the owner. Distance mode only; waypoint mode is unchanged.
