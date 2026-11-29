@@ -10,6 +10,7 @@ per command), so no command is lost when two arrive close together.
 import json
 import os
 import queue
+import re
 import threading
 import time
 from fractions import Fraction
@@ -35,7 +36,7 @@ COMMAND_DIR = "/home/pi/worker_commands"     # queue: one <id>.json per command
 STATUS_FILE = "/home/pi/worker_status.json"
 DONE_FLAG = "/home/pi/done.flag"
 
-PHOTO_DIR = "/home/pi/photos"
+PHOTO_DIR = "/home/pi/photos"          # each flight gets its own subfolder: photos/<flight name>/
 os.makedirs(PHOTO_DIR, exist_ok=True)
 
 # Test photos from the portal go to their own folder, never mixed with survey photos
@@ -313,6 +314,12 @@ class MetadataWriter:
             time.sleep(0.1)
 
 
+def flight_folder_name(name) -> str:
+    """Safe single folder name: letters (any language), digits, '-' and '_'. Never a path."""
+    name = re.sub(r"[^\w-]+", "_", str(name or "").strip()).strip("_")[:60]
+    return name or time.strftime("flight_%Y-%m-%d_%H%M")
+
+
 # ============================================================
 # Worker
 # ============================================================
@@ -347,6 +354,7 @@ class FCWorker:
         self._last_status_write = 0.0
 
         # Photos
+        self.flight_dir = ""             # photos/<flight name>/, set at start_flight
         self.photos_this_flight = 0
         self.capture_errors = 0
         self.meta = MetadataWriter(on_error=self._metadata_error)
@@ -374,6 +382,7 @@ class FCWorker:
             "last_command_id": self.last_command_id,
             "camera_settings": self.camera_settings,
             "photos_this_flight": self.photos_this_flight,
+            "photo_dir": self.flight_dir,
             "capture_errors": self.capture_errors,
             "metadata_errors": self.meta.errors,
             "metadata_pending": self.meta.pending(),
@@ -790,7 +799,7 @@ class FCWorker:
 
             elif name == "start_flight":
                 self.require_fc()
-                self.start_flight()
+                self.start_flight(cmd.get("flight_name"))
 
             elif name == "set_camera":
                 self.apply_camera_settings(
@@ -923,7 +932,7 @@ class FCWorker:
 
     # ---------------- flight ----------------
 
-    def start_flight(self):
+    def start_flight(self, flight_name=None):
         """
         Start the mission, then enter a dedicated flight loop.
         During flight loop portal commands wait in the queue.
@@ -932,6 +941,12 @@ class FCWorker:
         """
         if not self.mission_uploaded:
             raise RuntimeError("Mission has not been uploaded yet")
+
+        # Photos of this flight go to their own folder. Created before arming, so a
+        # disk problem stops us on the ground. Same name again = same folder (battery swap).
+        flight_dir = os.path.join(PHOTO_DIR, flight_folder_name(flight_name))
+        os.makedirs(flight_dir, exist_ok=True)
+        self.flight_dir = flight_dir
 
         self.set_status("starting", "Arming and starting mission...")
 
@@ -961,10 +976,11 @@ class FCWorker:
             fb = feedback_to_dict(msg)
             ts = time.strftime("%Y%m%d_%H%M%S", time.gmtime(fb["utc_sec"])) + f"_{fb['utc_usec']:06d}"
             # Same name format as before; only if that name already exists add a suffix
-            path = os.path.join(PHOTO_DIR, f"photo_{ts}.jpg")
+            folder = self.flight_dir or PHOTO_DIR
+            path = os.path.join(folder, f"photo_{ts}.jpg")
             n = 1
             while os.path.exists(path):
-                path = os.path.join(PHOTO_DIR, f"photo_{ts}_{n}.jpg")
+                path = os.path.join(folder, f"photo_{ts}_{n}.jpg")
                 n += 1
 
             self.cam.capture_file(path)

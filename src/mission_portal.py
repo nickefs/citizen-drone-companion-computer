@@ -6,6 +6,7 @@ import html
 import itertools
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ CONVERTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "converter_
 
 MISSION_INFO_FILE = "/home/pi/output/mission_info.json"
 SETTINGS_FILE = "/home/pi/portal_settings.json"      # e.g. the drone's flight time
+DEFAULT_FLIGHT_MIN = 12.0        # drone flight time on a full battery, used until the user saves another value
 TEST_PHOTO_FULL = "/home/pi/test_photos/test_full.jpg"
 TEST_PHOTO_PREVIEW = "/home/pi/test_photos/test_preview.jpg"
 
@@ -69,7 +71,14 @@ def _write_json(path, data):
 
 
 def read_settings():
-    return _read_json(SETTINGS_FILE, {})
+    settings = _read_json(SETTINGS_FILE, {})
+    settings.setdefault("max_flight_min", DEFAULT_FLIGHT_MIN)
+    return settings
+
+
+def flight_folder_name(name) -> str:
+    """Folder name for this flight's photos (same rule as fc_worker.flight_folder_name)."""
+    return re.sub(r"[^\w-]+", "_", str(name or "").strip()).strip("_")[:60]
 
 
 def read_mission_info():
@@ -251,6 +260,7 @@ def status_payload():
         "stale": stale,
         "camera_text": camera_text,
         "photos": data.get("photos_this_flight", 0),
+        "photo_dir": data.get("photo_dir", ""),
         "capture_errors": data.get("capture_errors", 0),
         "metadata_errors": data.get("metadata_errors", 0),
         "mission_count": data.get("mission_count", 0),
@@ -388,12 +398,12 @@ DRONE_MARK_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512
 def summary_html(info, settings):
     """Mission summary card (rendered on the Pi, no internet needed)."""
     esc = html.escape
-    max_min = settings.get("max_flight_min") or ""
+    max_min = settings.get("max_flight_min") or DEFAULT_FLIGHT_MIN
     form = f"""
     <form class="inline" action="/set_flight_time" method="post">
       <label>Drone flight time (min, full battery)
         <input type="number" inputmode="decimal" min="1" max="120" step="0.5" name="max_flight_min"
-               value="{esc(str(max_min))}" placeholder="e.g. 18">
+               value="{float(max_min):g}" placeholder="{DEFAULT_FLIGHT_MIN:g}">
       </label>
       <button class="btn" type="submit">Save</button>
     </form>"""
@@ -566,8 +576,17 @@ def index():
     <div class="section-heading"><span class="step-number">03</span><h2>Fly</h2></div>
     <form action="/start_flight" method="post"
           onsubmit="return confirm('ARM the motors and start the mission?\\n\\nProps clear, area safe, RC in hand?');">
+      <div class="grid2" style="grid-template-columns:1fr">
+        <label>Flight name (photo folder)
+          <input type="text" name="flight_name" maxlength="60" autocomplete="off" autocapitalize="off"
+                 placeholder="{time.strftime('flight_%Y-%m-%d_%H%M')}">
+        </label>
+      </div>
+      <p class="hint">Photos are saved in <b>photos/&lt;name&gt;/</b>. Leave it empty for a date-based name. Use the same
+      name again to add photos to that folder (e.g. after a battery swap).</p>
       <button class="btn go" id="startBtn" type="submit" {"" if st["start_allowed"] else "disabled"}>Start flight <span class="arrow" aria-hidden="true">→</span></button>
     </form>
+    <p class="hint" id="photoDir" style="{"" if st["photo_dir"] else "display:none"}">Saving photos to: <b id="photoDirName">{esc(os.path.basename(st["photo_dir"]))}</b></p>
     <p class="hint" id="startReason">{esc(st["start_reason"])}</p>
     <p class="err" id="lastError">{esc(st["last_error"])}</p>
     <p class="safety-note">Props clear, area safe and RC in hand before you start. The drone arms as soon as you confirm.</p>
@@ -621,6 +640,7 @@ def index():
       $("stateLabel").textContent = s.state_label;
       $("workerMsg").textContent = s.worker_message || "";
       $("photos").textContent = s.photos;
+      if (s.photo_dir) {{ $("photoDirName").textContent = s.photo_dir.split("/").pop(); $("photoDir").style.display = ""; }}
       $("items").textContent = s.mission_count || "-";
       $("errors").textContent = (s.capture_errors || 0) + (s.metadata_errors || 0);
       $("portalStatus").textContent = s.portal_status || "";
@@ -764,11 +784,13 @@ def start_flight():
         write_status(f"Start flight refused: {reason}")
         return redirect(url_for("index"))
 
+    folder = flight_folder_name(request.form.get("flight_name")) or time.strftime("flight_%Y-%m-%d_%H%M")
     send_worker_command({
         "id": next_command_id(),
-        "cmd": "start_flight"
+        "cmd": "start_flight",
+        "flight_name": folder,
     })
-    write_status("Start flight command sent.")
+    write_status(f"Start flight command sent. Photos go to photos/{folder}/")
     return redirect(url_for("index"))
 
 
