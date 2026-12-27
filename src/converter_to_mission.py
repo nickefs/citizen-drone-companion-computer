@@ -9,7 +9,10 @@ Everything else changed only input reading and safety checks: see CHANGES.md.
 """
 import csv
 import argparse
+import math
 import sys
+
+import camera_info   # camera_info.py next to this file
 
 
 # MAVLink / Mission Planner command IDs
@@ -23,9 +26,6 @@ MAV_CMD_DO_CHANGE_SPEED = 178
 MAV_CMD_NAV_RETURN_TO_LAUNCH = 20
 
 # Unchanged tuning values
-DEFAULT_SENSOR_HEIGHT_MM = 2.76
-DEFAULT_FOCAL_LENGTH_MM = 3.04
-DEFAULT_IMAGE_HEIGHT_PX = 2464
 DEFAULT_FRONT_OVERLAP_PCT = 25.0
 MISSION_SPEED_MPS = 2           # DO_CHANGE_SPEED value, same as before
 
@@ -45,6 +45,7 @@ LAT_KEYS = ("lat", "latitude")
 LON_KEYS = ("lon", "lng", "long", "longitude")
 ALT_KEYS = ("alt_m", "alt", "altitude", "altitude_m", "height", "height_m")
 TYPE_KEYS = ("type", "wp_type", "waypoint_type")
+TRIGGER_KEY = "trigger_m"       # optional column from the planner: photo spacing in meters
 
 
 def warn(text):
@@ -64,9 +65,9 @@ def normalize_type(raw, where):
 
 def compute_trigger_distance_from_camera(
     altitude_agl_m,
-    sensor_height_mm=DEFAULT_SENSOR_HEIGHT_MM,
-    focal_length_mm=DEFAULT_FOCAL_LENGTH_MM,
-    image_height_px=DEFAULT_IMAGE_HEIGHT_PX,
+    sensor_height_mm,
+    focal_length_mm,
+    image_height_px,
     front_overlap_pct=DEFAULT_FRONT_OVERLAP_PCT,
 ):
     # Unchanged (same formula, so the same number down to the last digit)
@@ -144,6 +145,8 @@ def read_waypoints(input_file):
         if alt_i is None:
             raise ValueError(f"Δεν βρέθηκε στήλη altitude (αναμένεται μία από {', '.join(ALT_KEYS)}).")
 
+        trigger_i = find((TRIGGER_KEY,))
+
         for line_no, row in enumerate(rows[1:], start=2):
             where = f"γραμμή {line_no}"
 
@@ -157,7 +160,13 @@ def read_waypoints(input_file):
             except ValueError as e:
                 raise ValueError(f"Λάθος format στη {where}: {row} ({e})")
             wptype = normalize_type(cell(type_i), where)
-            waypoints.append({"lat": lat, "lon": lon, "alt": alt, "type": wptype})
+            wp = {"lat": lat, "lon": lon, "alt": alt, "type": wptype}
+            if trigger_i is not None:
+                try:
+                    wp["trigger"] = float(cell(trigger_i))
+                except ValueError:
+                    raise ValueError(f"Λάθος ή κενό {TRIGGER_KEY} ({where}): {cell(trigger_i)!r}")
+            waypoints.append(wp)
     else:
         for line_no, row in enumerate(rows, start=1):
             where = f"γραμμή {line_no}"
@@ -178,6 +187,15 @@ def read_waypoints(input_file):
     return waypoints
 
 
+def read_camera(input_file):
+    """Camera values sent by the planner, or None for older CSVs without them."""
+    with open(input_file, "r", encoding="utf-8-sig", newline="") as f:
+        rows = [r for r in csv.reader(f) if r and any(c.strip() for c in r)]
+    if not rows or not _looks_like_header(rows[0]):
+        return None
+    return camera_info.from_csv_rows([h.strip().lower() for h in rows[0]], rows[1:])
+
+
 def validate_waypoints(waypoints):
     """Reject clearly broken input; only warn about things that may be intended."""
     for i, wp in enumerate(waypoints, start=1):
@@ -189,6 +207,18 @@ def validate_waypoints(waypoints):
             raise ValueError(f"Waypoint {i}: altitude {wp['alt']} m must be > 0")
         if wp["alt"] > WARN_MAX_ALT_M:
             warn(f"Waypoint {i}: altitude {wp['alt']} m is above {WARN_MAX_ALT_M:.0f} m")
+
+
+def planner_trigger_distance(waypoints):
+    """Photo spacing exported by the planner, or None for older CSVs without the column."""
+    values = {wp["trigger"] for wp in waypoints if "trigger" in wp}
+    if not values:
+        return None
+    if any(not math.isfinite(v) or v <= 0 for v in values):
+        raise ValueError(f"{TRIGGER_KEY} must be a number > 0")
+    if len(values) > 1:
+        raise ValueError(f"{TRIGGER_KEY} must be the same on every line")
+    return values.pop()
 
 
 def make_mission_lines(
@@ -407,15 +437,15 @@ def main():
         help="distance: DO_SET_CAM_TRIGG_DIST (ON μετά το SurveyEntry με φωτο στην αρχή / OFF μετά το SurveyExit) | waypoint: DO_DIGICAM_CONTROL στα InteriorTrigger"
     )
     parser.add_argument("--trigger-distance", type=float, default=None,
-                        help="Photo spacing in meters. If omitted, it is computed from camera parameters.")
+                        help="Photo spacing in meters. If omitted, the CSV's trigger_m column is used; without that column it is computed from camera parameters.")
     parser.add_argument("--altitude-agl", type=float, default=None,
                         help="Altitude AGL for camera trigger calculation. Default: first waypoint altitude.")
-    parser.add_argument("--sensor-height-mm", type=float, default=DEFAULT_SENSOR_HEIGHT_MM,
-                        help=f"Camera sensor height in mm (default: {DEFAULT_SENSOR_HEIGHT_MM})")
-    parser.add_argument("--focal-length-mm", type=float, default=DEFAULT_FOCAL_LENGTH_MM,
-                        help=f"Camera focal length in mm (default: {DEFAULT_FOCAL_LENGTH_MM})")
-    parser.add_argument("--image-height-px", type=int, default=DEFAULT_IMAGE_HEIGHT_PX,
-                        help=f"Image height in pixels (default: {DEFAULT_IMAGE_HEIGHT_PX})")
+    parser.add_argument("--sensor-height-mm", type=float, default=None,
+                        help="Camera sensor height in mm (default: the camera in the CSV)")
+    parser.add_argument("--focal-length-mm", type=float, default=None,
+                        help="Camera focal length in mm (default: the camera in the CSV)")
+    parser.add_argument("--image-height-px", type=int, default=None,
+                        help="Image height in pixels (default: the camera in the CSV)")
     parser.add_argument("--front-overlap", type=float, default=DEFAULT_FRONT_OVERLAP_PCT,
                         help=f"Front overlap percent for trigger distance calculation (default: {DEFAULT_FRONT_OVERLAP_PCT})")
     parser.add_argument("--no-takeoff", action="store_true", help="Μην προσθέσεις TAKEOFF στην αρχή")
@@ -431,16 +461,25 @@ def main():
         waypoints = read_waypoints(args.input)
         validate_waypoints(waypoints)
 
+        camera = read_camera(args.input)
+        if camera is None:
+            camera = camera_info.LEGACY_CAMERA
+            warn("This CSV has no camera values, so the Raspberry Pi Camera v2 is assumed. "
+                 "If you use another camera, download the CSV from the planner again.")
+
+        # Priority: --trigger-distance, then the planner's value in the CSV, then the camera defaults
         trigger_distance = args.trigger_distance
+        if trigger_distance is None:
+            trigger_distance = planner_trigger_distance(waypoints)
         if args.trigger_mode == "distance" and trigger_distance is None:
             altitude_agl_m = args.altitude_agl
             if altitude_agl_m is None:
                 altitude_agl_m = waypoints[0]["alt"]
             trigger_distance = compute_trigger_distance_from_camera(
                 altitude_agl_m=altitude_agl_m,
-                sensor_height_mm=args.sensor_height_mm,
-                focal_length_mm=args.focal_length_mm,
-                image_height_px=args.image_height_px,
+                sensor_height_mm=camera["sensor_height_mm"] if args.sensor_height_mm is None else args.sensor_height_mm,
+                focal_length_mm=camera["focal_length_mm"] if args.focal_length_mm is None else args.focal_length_mm,
+                image_height_px=camera["image_height_px"] if args.image_height_px is None else args.image_height_px,
                 front_overlap_pct=args.front_overlap,
             )
 
@@ -458,6 +497,7 @@ def main():
         sys.exit(2)
 
     write_mission(args.output, mission_lines)
+    camera_info.save(args.output, camera)   # for the portal's summary and the worker
 
     print(f"Mission ready: {args.output}")
     print(f"Waypoints: {len(waypoints)}")

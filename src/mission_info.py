@@ -11,6 +11,8 @@ import json
 import math
 import sys
 
+import camera_info   # camera_info.py next to this file
+
 # ---- Flight-controller values used for the time estimate ----
 # Taken from Drone Parameters/23_2_2026_params.param. Update if you change them on the FC.
 CLIMB_SPEED_MPS = 2.5        # WPNAV_SPEED_UP 250
@@ -23,12 +25,6 @@ ACCEL_MPS2 = 2.5             # WPNAV_ACCEL 250
 DEFAULT_SPEED_MPS = 10.0     # WPNAV_SPEED 1000 (used only until DO_CHANGE_SPEED)
 CORNER_EXTRA_S = 3.0         # slow-down + yaw at each waypoint corner (conservative guess)
 ARM_TAKEOFF_EXTRA_S = 10.0   # arming, spool-up, takeoff settling
-
-# ---- Camera (IMX219, same values as the converter) ----
-FOCAL_LENGTH_MM = 3.04
-PIXEL_SIZE_UM = 1.12
-IMAGE_W_PX = 3280
-IMAGE_H_PX = 2464
 
 # MAVLink command ids
 NAV_WAYPOINT = 16
@@ -123,7 +119,7 @@ def _convex_hull_area_m2(points):
     return abs(area) / 2
 
 
-def summarize(path):
+def summarize(path, camera):
     """
     Walk through the mission the way ArduCopter flies it and add up distances,
     photos and time. 'Home' is taken as the mission's item 0 (the first survey
@@ -231,7 +227,8 @@ def summarize(path):
     time_s += corners * CORNER_EXTRA_S
 
     survey_alt = min(nav_alts) if nav_alts else 0.0
-    gsd_m = survey_alt * (PIXEL_SIZE_UM * 1e-6) / (FOCAL_LENGTH_MM * 1e-3) if survey_alt > 0 else 0.0
+    footprint_w = survey_alt * camera["sensor_width_mm"] / camera["focal_length_mm"]
+    footprint_h = survey_alt * camera["sensor_height_mm"] / camera["focal_length_mm"]
 
     return {
         "path_length_m": round(horiz, 1),
@@ -245,13 +242,14 @@ def summarize(path):
         "alt_max_m": max(nav_alts) if nav_alts else None,
         "waypoints": len(nav_points),
         "mission_items": len(items),
-        "gsd_cm_px": round(gsd_m * 100, 2),
-        "footprint_w_m": round(gsd_m * IMAGE_W_PX, 1),
-        "footprint_h_m": round(gsd_m * IMAGE_H_PX, 1),
+        "gsd_cm_px": round(footprint_w / camera["image_width_px"] * 100, 2),
+        "footprint_w_m": round(footprint_w, 1),
+        "footprint_h_m": round(footprint_h, 1),
         "area_ha": round(_convex_hull_area_m2(nav_points) / 10000, 2),
         "end_action": end_action,
+        "camera": camera,
     }
 
 
 if __name__ == "__main__":
-    print(json.dumps(summarize(sys.argv[1]), indent=2))
+    print(json.dumps(summarize(sys.argv[1], camera_info.load(sys.argv[1])), indent=2))

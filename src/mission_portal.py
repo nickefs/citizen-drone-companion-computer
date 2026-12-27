@@ -13,7 +13,8 @@ import threading
 import time
 from werkzeug.utils import secure_filename
 
-import mission_info   # mission_info.py next to this file (src/)
+import camera_info    # camera_info.py and mission_info.py next to this file (src/)
+import mission_info
 
 UPLOAD_DIR = "/home/pi/uploads"
 OUT_DIR = "/home/pi/output"
@@ -437,11 +438,13 @@ def summary_html(info, settings):
     else:
         trig = "none"
 
+    cam = info.get("camera")
     facts = [
         ("Path length", fmt_length(info.get("path_length_m"))),
         ("Est. flight time", fmt_duration(info.get("est_flight_time_s")) + " min"),
         ("Photos (approx.)", f'~{info.get("est_photos", 0)}'),
         ("Camera trigger", trig),
+        ("Camera", f'{cam["image_width_px"]} × {cam["image_height_px"]} px, {cam["focal_length_mm"]:g} mm' if cam else "-"),
         ("Survey altitude", alt_text()),
         ("Takeoff altitude", f'{info["takeoff_alt_m"]:g} m' if info.get("takeoff_alt_m") is not None else "-"),
         ("Speed", f'{info.get("survey_speed_mps", 0):g} m/s'),
@@ -720,15 +723,19 @@ def upload():
         write_status("Converter error:\n" + (proc.stderr or proc.stdout)[-800:])
         return redirect(url_for("index"))
 
+    # Camera values the converter took from the planner's CSV
+    camera = camera_info.load(out_path)
+
     send_worker_command({
         "id": next_command_id(),
         "cmd": "upload_mission",
-        "path": out_path
+        "path": out_path,
+        "camera": camera
     })
 
     # Mission summary for the portal (read-only, does not touch the mission)
     try:
-        info = mission_info.summarize(out_path)
+        info = mission_info.summarize(out_path, camera)
     except Exception as e:
         info = {"error": str(e)}
     try:
