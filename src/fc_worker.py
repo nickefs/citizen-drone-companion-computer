@@ -20,6 +20,8 @@ import subprocess
 from picamera2 import Picamera2
 from pymavlink import mavutil
 
+import camera_info   # camera_info.py next to this file
+
 
 # ============================================================
 # Paths / config
@@ -56,10 +58,6 @@ FC_REOPEN_S = 5.0               # retry opening the serial port this often if it
 HEARTBEAT_LOST_S = 5.0         # no vehicle heartbeat for this long -> report link lost
 STATUS_PERIOD_S = 1.0           # how often status is refreshed (portal checks staleness)
 VALID_UTC_MIN_S = 1_577_836_800  # 2020-01-01; below this CAMERA_FEEDBACK time is not real UTC
-
-# Camera (IMX219 / Pi Camera v2)
-FOCAL_LENGTH_MM = 3.04
-FOCAL_LENGTH_35MM = 29          # 3.04 mm * crop factor ~9.4
 
 # States in which the vehicle may be flying; portal must not finish/kill the worker.
 FLIGHT_STATES = ("starting", "running", "flight_mode", "link_lost")
@@ -119,6 +117,8 @@ def write_exif_and_xmp_from_feedback(jpeg_path: str, fb: dict):
     tm = time.gmtime(fb["utc_sec"])
     usec = fb["utc_usec"]
 
+    camera = fb.get("camera") or camera_info.LEGACY_CAMERA
+
     lat = fb["lat"]
     lon = fb["lon"]
     alt = fb["alt_msl"]
@@ -148,8 +148,8 @@ def write_exif_and_xmp_from_feedback(jpeg_path: str, fb: dict):
     ex["Exif"][piexif.ExifIFD.DateTimeOriginal] = f"{date_str} {time_str}"
     ex["Exif"][piexif.ExifIFD.DateTimeDigitized] = f"{date_str} {time_str}"
     ex["Exif"][piexif.ExifIFD.SubSecTimeOriginal] = f"{usec:06d}"
-    ex["Exif"][piexif.ExifIFD.FocalLength] = _rat(FOCAL_LENGTH_MM)
-    ex["Exif"][piexif.ExifIFD.FocalLengthIn35mmFilm] = FOCAL_LENGTH_35MM
+    ex["Exif"][piexif.ExifIFD.FocalLength] = _rat(camera["focal_length_mm"])
+    ex["Exif"][piexif.ExifIFD.FocalLengthIn35mmFilm] = camera_info.focal_length_35mm(camera)
 
     ex["GPS"][piexif.GPSIFD.GPSVersionID] = (2, 3, 0, 0)
     ex["GPS"][piexif.GPSIFD.GPSMapDatum] = "WGS-84"
@@ -335,6 +335,8 @@ class FCWorker:
 
         # Camera
         self.cam = None
+        self.camera = None             # camera values from the planner, set when a mission is uploaded
+        self.photo_size = None         # (width, height) the camera is configured for
         self.camera_settings = {
             "mode": "auto",
             "exposure_time": 1200,
@@ -647,9 +649,14 @@ class FCWorker:
         self.set_status("camera_setup", "Initializing camera...")
         self.cam = Picamera2()
 
-        config = self.cam.create_still_configuration(main={"size": (3280, 2464)})
-        self.cam.configure(config)
+        # Until a mission brings the planner's photo size, use the camera's own full size
+        self.start_camera(tuple(self.cam.sensor_resolution))
+        self.set_status("idle", "Camera ready, waiting for commands")
 
+    def start_camera(self, size):
+        """Configure and start the camera for photos of this size, keeping the exposure settings."""
+        self.photo_size = None
+        self.cam.configure(self.cam.create_still_configuration(main={"size": size}))
         self.cam.start()
         self.apply_camera_settings(
             mode=self.camera_settings["mode"],
@@ -657,7 +664,33 @@ class FCWorker:
             analogue_gain=self.camera_settings["analogue_gain"],
         )
         time.sleep(1.0)
-        self.set_status("idle", "Camera ready, waiting for commands")
+        self.photo_size = size
+
+    def use_planner_camera(self, camera):
+        """
+        Take over the camera values sent with a mission. Runs on the ground, before the
+        mission goes to the FC, so a camera problem stops the upload and not the flight.
+        """
+        camera = camera_info.validate(camera)
+        if self.cam is None:
+            raise RuntimeError("Camera is not initialized yet")
+        size = (camera["image_width_px"], camera["image_height_px"])
+        full = tuple(self.cam.sensor_resolution)
+        if size[0] > full[0] or size[1] > full[1]:
+            raise ValueError(
+                f"The planner's photo size {size[0]}x{size[1]} is larger than this camera's {full[0]}x{full[1]}. "
+                "Check the camera values in the planner."
+            )
+        if size != self.photo_size:
+            previous = self.photo_size
+            self.cam.stop()
+            try:
+                self.start_camera(size)
+            except Exception as e:
+                self.cam.stop()
+                self.start_camera(previous or full)
+                raise RuntimeError(f"Camera refused photo size {size[0]}x{size[1]}: {e}")
+        self.camera = camera
 
     def apply_camera_settings(self, mode: str, exposure_time=None, analogue_gain=None):
         """
@@ -795,7 +828,7 @@ class FCWorker:
                 if not path:
                     raise ValueError("Missing 'path' in upload_mission command")
                 self.require_fc()
-                self.upload_mission(path)
+                self.upload_mission(path, cmd.get("camera"))
 
             elif name == "start_flight":
                 self.require_fc()
@@ -833,7 +866,7 @@ class FCWorker:
 
     # ---------------- mission upload ----------------
 
-    def upload_mission(self, mission_path: str):
+    def upload_mission(self, mission_path: str, camera=None):
         """
         Upload mission to FC using MAVLink mission protocol.
         """
@@ -841,6 +874,8 @@ class FCWorker:
         self.mission_uploaded = False
         self.mission_count = 0
         self.set_status("uploading", f"Uploading mission from {mission_path} ...")
+
+        self.use_planner_camera(camera or camera_info.LEGACY_CAMERA)
 
         mission = read_qgc_waypoints(mission_path)
         total = len(mission)
@@ -974,6 +1009,7 @@ class FCWorker:
         """
         try:
             fb = feedback_to_dict(msg)
+            fb["camera"] = self.camera
             ts = time.strftime("%Y%m%d_%H%M%S", time.gmtime(fb["utc_sec"])) + f"_{fb['utc_usec']:06d}"
             # Same name format as before; only if that name already exists add a suffix
             folder = self.flight_dir or PHOTO_DIR

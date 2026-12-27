@@ -26,6 +26,28 @@ Runtime data (photos, uploads, status and command files) still lives under `/hom
 
 ---
 
+## 2026-12-26 (Stage 3): camera values come from the planner
+
+- The planner's CSV now also carries the camera: `sensor_w_mm`, `sensor_h_mm`, `focal_mm`, `image_w_px`, `image_h_px`.
+  The converter, the portal summary and the worker all use those. New file: `camera_info.py`.
+- The worker starts the camera at its own full size, and changes to the planner's photo size when a mission is uploaded,
+  before anything is sent to the flight controller. If the camera cannot take that size, the upload stops with an error.
+- Older CSVs give the same mission as before, assume the Raspberry Pi Camera v2 and show a warning.
+- Incomplete, invalid or inconsistent camera values are an error.
+- The commands sent to the flight controller are unchanged. **Not yet tried on a real Pi or flown.**
+
+---
+
+## 2026-12-26 (Stage 3): photo spacing comes from the planner
+
+- The planner's CSV has a new column, `trigger_m`: the photo spacing in metres for the camera, overlap and altitude set
+  in the planner. In distance mode the converter uses it. Before, it always used its own camera values and 25 % overlap.
+- CSVs without the column give exactly the same mission as before. `--trigger-distance` still overrides everything.
+- An empty, invalid or inconsistent `trigger_m` is an error.
+- **Not yet flown.**
+
+---
+
 ## 2026-11-29: one photo folder per flight, 12 min default flight time
 
 - **Flight name → photo folder.** The Fly card has a *Flight name* field. Photos of that flight are saved in

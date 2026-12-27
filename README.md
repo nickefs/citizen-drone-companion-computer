@@ -8,9 +8,9 @@ The system provides a local web portal for uploading survey waypoints, converts 
 
 This repository is the onboard software component of a complete UAV mapping workflow.
 
-Survey routes are generated using the [UAV Survey Waypoint Generator](https://github.com/nickefs/citizen-drone-survey-planner).
+Survey routes are generated using the [UAV Survey Waypoint Generator](https://github.com/nickefs/citizen-drone-survey-planner-vercel).
 
-The resulting CSV mission is imported into the companion computer, converted to an ArduPilot-compatible format, and uploaded to the flight controller through MAVLink.
+It runs at [survey-planner.nefs.gr](https://survey-planner.nefs.gr). The resulting CSV mission is imported into the companion computer, converted to an ArduPilot-compatible format, and uploaded to the flight controller through MAVLink.
 
 The companion computer also handles camera control, image capture, and geographic metadata recording.
 
@@ -63,8 +63,9 @@ EXIF GPS + XMP attitude metadata
 ## Project Structure
 
 ```text
-uav-companion-computer/
+citizen-drone-companion-computer/
 ├── src/
+│   ├── camera_info.py
 │   ├── converter_to_mission.py
 │   ├── fc_worker.py
 │   ├── mission_info.py
@@ -76,8 +77,9 @@ uav-companion-computer/
 │   ├── run_local.sh
 │   └── setup_rpi.sh
 ├── docs/
-│   ├── CHANGES.md
-│   └── screenshots/
+│   └── CHANGES.md
+├── tests/
+│   └── ground_camera_metadata_test.py
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -109,7 +111,15 @@ It supports:
 - distance-based camera triggering
 - waypoint-based camera triggering
 - RTL by default or LAND at the final waypoint
-- automatic trigger-distance calculation from camera geometry and overlap
+- photo spacing from the planner's CSV (`trigger_m`); older CSVs without it use the camera geometry and 25% overlap
+
+### `camera_info.py`
+
+Reads and checks the camera values the planner puts in the CSV (sensor size, focal length and photo size). They are saved next to the mission file and used by the portal and the worker, so the Pi has no camera settings to edit. For older CSVs without these columns the Raspberry Pi Camera v2 is assumed and a warning is shown.
+
+### `mission_info.py`
+
+Calculates the mission summary shown in the portal: path length, estimated flight time, number of photos, ground resolution and photo footprint.
 
 ### `fc_worker.py`
 
@@ -118,6 +128,7 @@ Maintains the connection to the flight controller and camera.
 It is responsible for:
 
 - MAVLink connection over `/dev/serial0`
+- setting the photo size sent by the planner, before the mission goes to the flight controller
 - mission upload
 - arming
 - switching to AUTO mode
@@ -174,8 +185,22 @@ chmod +x scripts/run_local.sh
 
 The web portal is then available on port `8000`.
 
-See `docs/CHANGES.md` for what changed in this release, including camera triggering in distance mode:
-the camera is switched on when the drone reaches each `SurveyEntry` and takes one photo there.
+See `docs/CHANGES.md` for what changed in each release. In distance mode the camera is switched on when the drone reaches each `SurveyEntry` and takes one photo there.
+
+## Ground Test
+
+Remove the propellers. The test listens to the flight controller, takes a photo for each camera trigger and checks its metadata. From the repository root on the Pi:
+
+```bash
+sudo systemctl stop drone-mission
+/home/pi/venvs/drone/bin/python tests/ground_camera_metadata_test.py --worker src/fc_worker.py
+```
+
+When it says Ready, use **Trigger Camera NOW** in Mission Planner.
+
+## Status
+
+The camera and photo-spacing changes of 26 December 2026 were checked on a computer only. **They have not been run on a Raspberry Pi or flown yet.** Test on the ground, propellers off, before flying.
 
 ## Data Flow
 
@@ -191,6 +216,6 @@ the camera is switched on when the drone reaches each `SurveyEntry` and takes on
 
 ## Notes
 
-This repository contains the Raspberry Pi / companion-computer side of the UAV system. Survey-area geometry and waypoint generation can be handled by a separate survey-planner component.
+This repository contains the Raspberry Pi / companion-computer side of the UAV system. Survey-area geometry and waypoint generation are handled by the [survey planner](https://github.com/nickefs/citizen-drone-survey-planner-vercel).
 
 Hardware configuration, ArduPilot parameters and serial-port mapping depend on the specific UAV setup.
